@@ -593,6 +593,46 @@ impl Clock {
     }
 }
 
+#[derive(Default)]
+struct TickClock {
+    clock: Option<Clock>,
+    last: u64,
+}
+
+impl TickClock {
+    fn next(&mut self, now: Instant, interval: Duration) -> Tick {
+        if self.clock.as_ref().is_none_or(|clock| clock.interval != interval) {
+            let mut clock = Clock::new(now, interval, 1, 1);
+            clock.last_origin_release = Some(now);
+            self.clock = Some(clock);
+            self.last = 1;
+            return Tick {
+                tick: 1,
+                wait: Duration::ZERO,
+                deadline: now,
+                interval,
+                generation: 1,
+            };
+        }
+        self.clock
+            .as_mut()
+            .expect("tick clock initialized")
+            .next_origin(now, interval, self.last)
+    }
+
+    fn release(&mut self, tick: Tick, now: Instant) {
+        if let Some(clock) = self.clock.as_mut()
+            && clock.generation == tick.generation
+        {
+            self.last = self.last.max(tick.tick);
+            clock.last_origin_release = Some(now);
+        }
+    }
+}
+
+static TICK_PACING_NS: AtomicU64 = AtomicU64::new(0);
+static TICK_CLOCK: Mutex<TickClock> = Mutex::new(TickClock { clock: None, last: 0 });
+
 fn commit(change: impl FnOnce() -> bool) -> bool {
     ensure_inputs_initialized();
     let mut guard = clock();
@@ -610,6 +650,41 @@ pub(crate) fn set_pacing_override(interval: Option<Duration>) {
     let ns = interval.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX).max(1));
     if commit(|| PACING_OVERRIDE_NS.swap(ns, Ordering::AcqRel) != ns) {
         tracing::info!(override_ns = ns, "frame interval: shown-frame cap clock override");
+    }
+}
+
+pub(crate) fn set_tick_pacing_override(interval: Option<Duration>) {
+    let ns = interval.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX).max(1));
+    if TICK_PACING_NS.swap(ns, Ordering::AcqRel) != ns {
+        *TICK_CLOCK.lock().unwrap_or_else(|e| e.into_inner()) = TickClock::default();
+        tracing::info!(interval_ns = ns, "frame interval: game-tick cap clock override");
+    }
+}
+
+pub(crate) fn pace_game_tick() {
+    let ns = TICK_PACING_NS.load(Ordering::Acquire);
+    if ns == 0 {
+        return;
+    }
+    ensure_inputs_initialized();
+    let interval = interval_for_focus(
+        Duration::from_nanos(ns),
+        WINDOW_FOCUSED.load(Ordering::Acquire),
+        unfocused_cap_us(),
+    );
+    let tick = TICK_CLOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .next(Instant::now(), interval);
+    sleep_for_until(tick.deadline, tick.wait, unfocused_throttled());
+    TICK_CLOCK.lock().unwrap_or_else(|e| e.into_inner()).release(tick, Instant::now());
+}
+
+#[cfg(test)]
+pub(crate) fn tick_pacing_override() -> Option<Duration> {
+    match TICK_PACING_NS.load(Ordering::Acquire) {
+        0 => None,
+        ns => Some(Duration::from_nanos(ns)),
     }
 }
 
@@ -1012,6 +1087,28 @@ pub(crate) mod tests {
         assert_eq!(next.tick, 3);
         assert_eq!(next.wait, interval - Duration::from_millis(60));
         assert_eq!(next.deadline, late + interval);
+    }
+
+    #[test]
+    fn game_tick_clock_paces_before_simulation_and_reanchors_after_a_late_tick() {
+        let start = Instant::now();
+        let interval = Duration::from_millis(66);
+        let mut clock = TickClock::default();
+
+        let first = clock.next(start, interval);
+        assert_eq!((first.tick, first.wait, first.deadline), (1, Duration::ZERO, start));
+        clock.release(first, start);
+
+        let on_time = clock.next(start + Duration::from_millis(10), interval);
+        assert_eq!(on_time.wait, Duration::from_millis(56));
+        clock.release(on_time, start + interval);
+
+        let late = clock.next(start + Duration::from_millis(150), interval);
+        assert_eq!((late.tick, late.wait), (3, Duration::ZERO));
+        clock.release(late, late.deadline);
+
+        let after_late = clock.next(start + Duration::from_millis(155), interval);
+        assert_eq!(after_late.wait, Duration::from_millis(61));
     }
 
     #[test]

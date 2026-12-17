@@ -1,6 +1,6 @@
 //! Shown-frame cap (`LARP_FRAME_CAP`): one owner paces the base frame so
 //! base x (generated + 1) stays at the shown limit, Reflex's frame limiter
-//! when the driver takes it, else the frame clock.
+//! when the driver takes it, else the game-tick clock.
 
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -257,11 +257,15 @@ pub fn plan(request: CapRequest, seen: Observed, epoch: u64, policy: CapPolicy) 
     let requested_m = seen.requested_generated.saturating_add(1);
     let effective_m = seen.requested_generated.max(seen.confirmed_generated).saturating_add(1);
     let resolved = resolve_cap(request, seen.refresh, effective_m, policy);
+    let frame_clock_for_generated_cap =
+        matches!(request, CapRequest::ShownMilliHz(_)) && effective_m > 1;
     let owner = choose_owner(OwnerInputs {
         resolved: resolved.is_ok(),
         vendor_pacer: seen.vendor_pacer,
         dynamic_target: seen.dynamic_target,
-        reflex_can_limit: seen.reflex_can_limit,
+        // A fixed shown-FPS cap uses the frame clock for base frames during
+        // generation; Reflex remains active for low-latency sleeps, not a second cap.
+        reflex_can_limit: seen.reflex_can_limit && !frame_clock_for_generated_cap,
         title_interval_ns: seen.title_interval_ns,
         cap_interval_ns: resolved.map_or(0, |r| r.fallback_ns),
     });
@@ -856,10 +860,23 @@ mod tests {
             Ok((2, 15_000, 30_000, 66_667))
         );
         assert_eq!(
+            (
+                with_generation.owner,
+                with_generation.reflex_interval_us(),
+                with_generation.clock_override()
+            ),
+            (Owner::FallbackClock, 0, Some(Duration::from_nanos(66_666_667)))
+        );
+        assert_eq!(
             without_generation
                 .resolved
                 .map(|r| (r.multiplier, r.base_millihz, r.shown_millihz, r.interval_us)),
             Ok((1, 30_000, 30_000, 33_334))
+        );
+        assert_eq!(without_generation.owner, Owner::FallbackClock);
+        assert_eq!(
+            without_generation.clock_override(),
+            Some(Duration::from_nanos(33_333_334))
         );
     }
 

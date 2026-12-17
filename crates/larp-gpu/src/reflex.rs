@@ -710,7 +710,8 @@ static SLEEP_EPOCH: AtomicU64 = AtomicU64::new(0);
 fn enforce(plan: &crate::pacing::CapPlan, driver: &Driver) -> Pace {
     let sleeps = sleep_enabled() && !SLEEP_REFUSED.load(Relaxed);
     let p = pace(plan, driver.held_interval_us(), driver.stuck.is_some(), sleeps, crate::frame::title_schedule());
-    crate::frame::set_pacing_override(p.clock);
+    crate::frame::set_pacing_override(None);
+    crate::frame::set_tick_pacing_override(p.clock);
     DRIVER_SLEEPS.store(p.sleep, Relaxed);
     let arm = SleepArm {
         backend: driver.accepted.map_or(BACKEND_UNLOADED, |a| a.backend),
@@ -992,6 +993,9 @@ pub fn tick_begin() {
         say_unpaced_boot();
         api
     };
+    if crate::pacing::active() {
+        crate::frame::pace_game_tick();
+    }
     begin_tick(api);
 }
 
@@ -1220,7 +1224,7 @@ mod tests {
     use crate::pacing::{CapPolicy, CapRequest, Observed, Refresh};
 
     #[test]
-    fn streamline_frame_generation_keeps_the_reflex_cap_on_the_update_thread() {
+    fn streamline_frame_generation_uses_clock_cap_and_keeps_reflex_sleep() {
         let plan = crate::pacing::plan(
             CapRequest::ShownMilliHz(30_000),
             seen(1),
@@ -1229,14 +1233,15 @@ mod tests {
         );
         let interval_us = plan.reflex_interval_us();
 
-        assert_eq!(plan.owner, crate::pacing::Owner::Reflex);
-        assert_eq!(interval_us, 66_667);
+        assert_eq!(plan.owner, crate::pacing::Owner::FallbackClock);
+        assert_eq!(interval_us, 0);
+        assert_eq!(plan.clock_override(), Some(Duration::from_nanos(66_666_667)));
         assert_eq!(
             pace(&plan, interval_us, false, true, Duration::from_millis(1)),
             Pace {
                 sleep: true,
-                clock: None,
-                armed: 0,
+                clock: Some(Duration::from_nanos(66_666_667)),
+                armed: 1,
                 slept: 1
             }
         );
@@ -1523,9 +1528,11 @@ mod tests {
         let interval = fallback.clock_override().expect("the clock paces the cap");
         let p = pace(&fallback, 0, false, true, crate::frame::title_schedule());
         assert_eq!((p.sleep, p.clock), (true, Some(interval)));
-        crate::frame::set_pacing_override(p.clock);
-        assert_eq!(crate::frame::clock_interval(), interval.max(crate::frame::title_schedule()));
-        assert_eq!(crate::frame::clock_interval(), interval);
+        crate::frame::set_pacing_override(None);
+        crate::frame::set_tick_pacing_override(p.clock);
+        assert_eq!(crate::frame::paced_interval(), crate::frame::title_schedule());
+        assert_eq!(crate::frame::tick_pacing_override(), Some(interval));
+        crate::frame::set_tick_pacing_override(None);
         crate::frame::tests::calm_schedule();
     }
 
