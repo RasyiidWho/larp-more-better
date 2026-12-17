@@ -2405,11 +2405,11 @@ fn compact_soon() {
     COMPACT_TOLD.notify_one();
 }
 
-const COMPACT_MOST_BYTES: u64 = 32 << 20;
-const COMPACT_MOST_TEXTURES: usize = 48;
+const COMPACT_MOST_BYTES: u64 = 8 << 20;
+const COMPACT_MOST_TEXTURES: usize = 12;
 const COMPACT_HEAPS: usize = 64;
 const SPARSE_MILLI: u64 = 500;
-const COMPACT_EVERY: u64 = 24;
+const COMPACT_EVERY: u64 = 6;
 const COMPACT_MOST_REFUSED: u32 = 4;
 const COMPACT_HEAP_COOLDOWN: u64 = 120;
 
