@@ -10428,10 +10428,14 @@ impl Host {
         let _zone = larp_tracy::zone!("texture_send");
         // The mip handles' first: a handle's slots are made again after its
         // texture's copies, under the same holds.
-        self.mips_send(number, gfx_batch, pending_mips_sent);
+        slow_submit::measure(slow_submit::Detail::MipSend, || {
+            self.mips_send(number, gfx_batch, pending_mips_sent);
+        });
         let drain_started = slow_submit::info_start();
         if let Some(drained) = crate::texevents::take() {
-            self.texture_drain(number, drained, gfx_batch);
+            slow_submit::measure(slow_submit::Detail::TextureDrain, || {
+                self.texture_drain(number, drained, gfx_batch);
+            });
         }
         slow_submit::record_tex_drain(drain_started);
         let due = slow_submit::measure(slow_submit::Detail::TexEventsDue, crate::texevents::due);
@@ -10488,7 +10492,8 @@ impl Host {
             crate::cardzones::layer(&list, true, "layer: texture uploads");
             // Each texture moves once to the copy state and once out of it,
             // however many uploads of it the drain has.
-            let mut seen = std::collections::BTreeSet::new();
+            let mut seen =
+                FastSet::with_capacity_and_hasher(drained.uploads.len(), Default::default());
             // (Each with its texture, made here if neither the texture
             // thread nor a slot needed it yet; one the host had no memory
             // for has no copy and no state.)
@@ -13921,7 +13926,9 @@ impl Host {
         // Textures of the title's events (`crate::texevents`): their copies
         // ahead of this submission's lists, then the slots the events wrote.
         stages.to(crate::submitzones::Place::TextureSend);
-        crate::poolheap::send(self);
+        slow_submit::measure(slow_submit::Detail::PoolHeapSend, || {
+            crate::poolheap::send(self);
+        });
         self.texture_send(this_submission, gfx_batch, pending_mips_sent);
         // Loom C63: if we cannot prepend `gfx_batch` onto the title's graphics
         // submission (compute queue or non-late timing run), flush all
@@ -13948,25 +13955,37 @@ impl Host {
         // Taken buffers' and buffer objects' bytes
         // (`crate::shadow::owned_sends`): up ahead of everything.
         stages.to(crate::submitzones::Place::SmallSend);
-        crate::poolheap::send(self);
+        slow_submit::measure(slow_submit::Detail::PoolHeapSend, || {
+            crate::poolheap::send(self);
+        });
         if crate::perf_flags::opt_copy_batch() {
-            self.small_and_heap_send(this_submission, queue);
+            slow_submit::measure(slow_submit::Detail::BufferSend, || {
+                self.small_and_heap_send(this_submission, queue);
+            });
         } else {
             if crate::shadow::owned_sends_waiting() {
-                self.small_send(this_submission);
+                slow_submit::measure(slow_submit::Detail::BufferSend, || {
+                    self.small_send(this_submission);
+                });
             }
             // The fed heap's copies (`crate::heapfeed`), whichever threads
             // queued them: to the copy queue, and this submission's lists behind
             // them where they are sent ([`Host::behind_copies`]).
             if crate::heapfeed::queued() {
-                crate::heapfeed::send(self, this_submission);
+                slow_submit::measure(slow_submit::Detail::BufferSend, || {
+                    crate::heapfeed::send(self, this_submission);
+                });
             }
         }
         // Tile mappings of reserved buffers (`crate::sparse`): the memory of
         // what the lists of this submission and later ones use, on the
         // graphics queue ahead of them.
-        crate::sparse::send(self);
-        crate::poolheap::send(self);
+        slow_submit::measure(slow_submit::Detail::SparseSend, || {
+            crate::sparse::send(self);
+        });
+        slow_submit::measure(slow_submit::Detail::PoolHeapSend, || {
+            crate::poolheap::send(self);
+        });
     }
 
     #[inline(never)]

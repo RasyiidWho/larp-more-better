@@ -139,9 +139,14 @@ pub(crate) enum Detail {
     Copyback,
     DrainHeld,
     PresentWait,
+    MipSend,
+    TextureDrain,
+    PoolHeapSend,
+    BufferSend,
+    SparseSend,
 }
 
-const DETAILS: [&str; 8] = [
+const DETAILS: [&str; 13] = [
     "tex_create",
     "texevents::due",
     "upload_alloc",
@@ -150,6 +155,11 @@ const DETAILS: [&str; 8] = [
     "copyback::behind",
     "drain_held",
     "present_wait",
+    "mips_send",
+    "texture_drain",
+    "poolheap_send",
+    "buffer_send",
+    "sparse_send",
 ];
 
 struct DetailClock {
