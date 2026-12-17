@@ -834,6 +834,36 @@ mod tests {
     }
 
     #[test]
+    fn a_30_shown_cap_tracks_two_generated_frames_and_returns_to_30_real_when_off() {
+        let request = CapRequest::ShownMilliHz(30_000);
+        let with_generation = plan(
+            request,
+            seen(1, 1, false, UNLIMITED_TITLE_NS),
+            1,
+            CapPolicy::default(),
+        );
+        let without_generation = plan(
+            request,
+            seen(0, 0, false, UNLIMITED_TITLE_NS),
+            2,
+            CapPolicy::default(),
+        );
+
+        assert_eq!(
+            with_generation
+                .resolved
+                .map(|r| (r.multiplier, r.base_millihz, r.shown_millihz, r.interval_us)),
+            Ok((2, 15_000, 30_000, 66_667))
+        );
+        assert_eq!(
+            without_generation
+                .resolved
+                .map(|r| (r.multiplier, r.base_millihz, r.shown_millihz, r.interval_us)),
+            Ok((1, 30_000, 30_000, 33_334))
+        );
+    }
+
+    #[test]
     fn unresolvable_requests_fail_closed() {
         let p = CapPolicy::default();
         assert_eq!(resolve_cap(CapRequest::Off, Some(Refresh::hz(144)), 2, p), Err(Unresolved::Off));

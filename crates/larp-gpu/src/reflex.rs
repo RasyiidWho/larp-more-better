@@ -1219,6 +1219,29 @@ mod tests {
     use super::*;
     use crate::pacing::{CapPolicy, CapRequest, Observed, Refresh};
 
+    #[test]
+    fn streamline_frame_generation_keeps_the_reflex_cap_on_the_update_thread() {
+        let plan = crate::pacing::plan(
+            CapRequest::ShownMilliHz(30_000),
+            seen(1),
+            1,
+            CapPolicy::default(),
+        );
+        let interval_us = plan.reflex_interval_us();
+
+        assert_eq!(plan.owner, crate::pacing::Owner::Reflex);
+        assert_eq!(interval_us, 66_667);
+        assert_eq!(
+            pace(&plan, interval_us, false, true, Duration::from_millis(1)),
+            Pace {
+                sleep: true,
+                clock: None,
+                armed: 0,
+                slept: 1
+            }
+        );
+    }
+
     fn seen(requested_generated: u32) -> Observed {
         Observed {
             refresh: Some(Refresh::hz(240)),

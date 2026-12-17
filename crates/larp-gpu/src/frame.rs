@@ -80,17 +80,14 @@ thread_local! {
     static WAIT_TIMER: RefCell<Option<Option<HighResTimer>>> = const { RefCell::new(None) };
 }
 
-/// Sleeps for `dur` with sub-50 us precision on Windows 10 1803+ using a
-/// cached thread-local high-resolution waitable timer plus a short spin tail.
-/// Returns immediately without yielding on `Duration::ZERO` (zero-timeout
-/// origin polls and already-late frames).
-fn sleep_precise(dur: Duration) {
-    if dur.is_zero() {
+/// Sleeps until an absolute deadline using a cached high-resolution timer and spin tail.
+fn sleep_precise_until(deadline: Instant) {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
         return;
     }
-    let deadline = Instant::now() + dur;
-    if dur > SPIN_TAIL {
-        let coarse = dur - SPIN_TAIL;
+    if remaining > SPIN_TAIL {
+        let coarse = remaining - SPIN_TAIL;
         let waited = WAIT_TIMER.with(|cell| {
             let mut slot = cell.borrow_mut();
             let timer = slot.get_or_insert_with(HighResTimer::open);
@@ -103,7 +100,7 @@ fn sleep_precise(dur: Duration) {
             if coarse > Duration::from_millis(2) {
                 std::thread::sleep(coarse - Duration::from_millis(1));
             } else {
-                std::thread::sleep(dur);
+                std::thread::sleep(remaining);
                 return;
             }
         }
@@ -121,19 +118,27 @@ fn sleep_precise(dur: Duration) {
     }
 }
 
+#[cfg(test)]
+fn sleep_precise(dur: Duration) {
+    if !dur.is_zero() {
+        sleep_precise_until(Instant::now() + dur);
+    }
+}
+
 /// Sleeps without a busy spin tail when the window is unfocused under an
 /// explicit `LARP_UNFOCUSED_FPS` cap, yielding CPU time instead of spinning.
-fn sleep_unfocused(dur: Duration) {
-    if dur.is_zero() {
+fn sleep_unfocused_until(deadline: Instant) {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
         return;
     }
     let waited = WAIT_TIMER.with(|cell| {
         let mut slot = cell.borrow_mut();
         let timer = slot.get_or_insert_with(HighResTimer::open);
-        timer.as_ref().is_some_and(|t| t.wait(dur))
+        timer.as_ref().is_some_and(|t| t.wait(remaining))
     });
     if !waited {
-        std::thread::sleep(dur);
+        std::thread::sleep(remaining);
     }
 }
 
@@ -152,6 +157,7 @@ struct Clock {
     /// The tick number at `start` (ticks go on across interval changes).
     first: u64,
     generation: u64,
+    last_origin_release: Option<Instant>,
 }
 
 static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
@@ -523,6 +529,8 @@ fn last_handed_out() -> u64 {
 struct Tick {
     tick: u64,
     wait: Duration,
+    /// Absolute target avoids extending each interval by work done before sleeping.
+    deadline: Instant,
     interval: Duration,
     generation: u64,
 }
@@ -534,6 +542,7 @@ impl Clock {
             interval,
             first,
             generation,
+            last_origin_release: None,
         }
     }
 
@@ -541,6 +550,13 @@ impl Clock {
         self.start = now;
         self.first = first;
         self.generation = self.generation.wrapping_add(1);
+        self.last_origin_release = None;
+    }
+
+    fn reanchor(&mut self, now: Instant, first: u64) {
+        self.start = now;
+        self.first = first;
+        self.last_origin_release = Some(now);
     }
 
     fn next(&self, now: Instant, interval: Duration, last: u64) -> Tick {
@@ -548,12 +564,32 @@ impl Clock {
         let step = interval.as_nanos().max(1);
         let tick = (self.first + (elapsed / step + 1) as u64).max(last + 1);
         let at = u128::from(tick - self.first) * step;
+        let wait = Duration::from_nanos(u64::try_from(at.saturating_sub(elapsed)).unwrap_or(u64::MAX));
         Tick {
             tick,
-            wait: Duration::from_nanos(u64::try_from(at.saturating_sub(elapsed)).unwrap_or(u64::MAX)),
+            wait,
+            deadline: now + wait,
             interval,
             generation: self.generation,
         }
+    }
+
+    fn next_origin(&mut self, now: Instant, interval: Duration, last: u64) -> Tick {
+        if self
+            .last_origin_release
+            .is_some_and(|released| now.saturating_duration_since(released) >= interval)
+        {
+            let tick = last.saturating_add(1);
+            self.reanchor(now, tick);
+            return Tick {
+                tick,
+                wait: Duration::ZERO,
+                deadline: now,
+                interval,
+                generation: self.generation,
+            };
+        }
+        self.next(now, interval, last)
     }
 }
 
@@ -775,16 +811,28 @@ fn next_tick(kind: u32) -> Tick {
     let mut guard = clock();
     let now = Instant::now();
     let c = guard.get_or_insert_with(|| Clock::new(now, fallback_title(), 0, 1));
-    c.next(now, schedule_for(c.interval), last(kind).load(Ordering::Relaxed))
+    let interval = schedule_for(c.interval);
+    let last = last(kind).load(Ordering::Relaxed);
+    if kind == ORIGIN {
+        c.next_origin(now, interval, last)
+    } else {
+        c.next(now, interval, last)
+    }
 }
 
 fn publish(kind: u32, tick: &Tick) -> bool {
-    let guard = clock();
-    let current = guard.as_ref().is_some_and(|c| c.generation == tick.generation);
-    if current {
-        last(kind).fetch_max(tick.tick, Ordering::Relaxed);
+    let mut guard = clock();
+    let Some(c) = guard.as_mut() else {
+        return false;
+    };
+    if c.generation != tick.generation {
+        return false;
     }
-    current
+    last(kind).fetch_max(tick.tick, Ordering::Relaxed);
+    if kind == ORIGIN {
+        c.last_origin_release = Some(Instant::now());
+    }
+    true
 }
 
 #[cfg(test)]
@@ -792,20 +840,21 @@ thread_local! {
     static SLEPT: RefCell<Vec<(Duration, bool)>> = const { RefCell::new(Vec::new()) };
 }
 
-fn sleep_for(dur: Duration, unfocused: bool) {
+fn sleep_for_until(deadline: Instant, _reported_wait: Duration, unfocused: bool) {
     #[cfg(test)]
-    SLEPT.with(|s| s.borrow_mut().push((dur, unfocused)));
+    SLEPT.with(|s| s.borrow_mut().push((_reported_wait, unfocused)));
     if unfocused {
-        sleep_unfocused(dur);
+        sleep_unfocused_until(deadline);
     } else {
-        sleep_precise(dur);
+        sleep_precise_until(deadline);
     }
 }
 
 /// Device method: blocks until the next tick (or the time-out); an origin
 /// wait then hands out the new frame's token. Other events keep the token
-/// the title passes. Ticks are absolute (start plus whole intervals), so
-/// lateness never accumulates.
+/// the title passes. Ticks follow an absolute schedule, but an over-budget
+/// origin frame reanchors at its immediate release to avoid skipping a full
+/// tick and then compressing the following interval.
 pub(crate) extern "system" fn wait(
     _: This,
     kind: u32,
@@ -850,6 +899,7 @@ fn wait_for(kind: u32, timeout_ms: u32, flags: u32, begin: impl FnOnce(u64)) -> 
         let mut pacer = PACER.lock().unwrap_or_else(|e| e.into_inner());
         pacer.follow(next.generation);
         next.wait = pacer.pace_clamped(mode, now, next.interval, explicit, limit);
+        next.deadline = now + next.wait;
     } else if limit >= next.wait
         && next.tick > last(kind).load(Ordering::Relaxed) + 1
     {
@@ -860,14 +910,16 @@ fn wait_for(kind: u32, timeout_ms: u32, flags: u32, begin: impl FnOnce(u64)) -> 
         // time-out shorter than a tick) answer as before.
         next.tick -= 1;
         next.wait = Duration::ZERO;
+        next.deadline = Instant::now();
     }
     crate::framewaits::slept(next.wait.min(limit).as_micros() as u64);
     let unfocused = unfocused_throttled();
+    let wait = next.wait.min(limit);
     let hr = if next.wait > limit {
-        sleep_for(limit, unfocused);
+        sleep_for_until(Instant::now() + limit, limit, unfocused);
         TIMEOUT
     } else {
-        sleep_for(next.wait, unfocused);
+        sleep_for_until(next.deadline, wait, unfocused);
         publish(kind, &next);
         S_OK
     };
@@ -926,6 +978,40 @@ pub(crate) mod tests {
         assert_eq!(out, [0xa5; 64]);
         let status = statistics(std::ptr::null(), 1, 0, std::ptr::null_mut(), std::ptr::null_mut());
         assert_eq!(status, S_FALSE);
+    }
+
+    #[test]
+    fn clock_tick_deadline_remains_anchored_when_wait_setup_takes_time() {
+        let start = Instant::now();
+        let clock = Clock::new(start, Duration::from_millis(66), 0, 1);
+        let now = start + Duration::from_millis(10);
+        let tick = clock.next(now, Duration::from_millis(66), 0);
+
+        assert_eq!(tick.tick, 1);
+        assert_eq!(tick.wait, Duration::from_millis(56));
+        assert_eq!(tick.deadline, start + Duration::from_millis(66));
+    }
+
+    #[test]
+    fn late_origin_reanchors_without_a_catch_up_interval() {
+        let start = Instant::now();
+        let interval = Duration::from_micros(66_667);
+        let late = start + Duration::from_millis(71);
+        let mut clock = Clock::new(start, interval, 0, 1);
+        clock.last_origin_release = Some(start);
+
+        let immediate = clock.next_origin(late, interval, 1);
+        assert_eq!(
+            (immediate.tick, immediate.wait, immediate.deadline),
+            (2, Duration::ZERO, late)
+        );
+        assert_eq!(immediate.generation, 1);
+
+        clock.last_origin_release = Some(late);
+        let next = clock.next_origin(late + Duration::from_millis(60), interval, 2);
+        assert_eq!(next.tick, 3);
+        assert_eq!(next.wait, interval - Duration::from_millis(60));
+        assert_eq!(next.deadline, late + interval);
     }
 
     #[test]

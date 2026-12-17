@@ -414,13 +414,13 @@ impl HybridTopology {
     }
 }
 
-/// Recording worker budget by logical processor count, matching the launcher's
-/// automatic rule. Capacity can be tuned independently of CPU placement.
+/// Recording worker budget by logical processor count. On common 8C/16T
+/// systems, leave CPU headroom for the title's update and submit threads.
 #[must_use]
 pub fn recommended_subrender_workers(logical_processors: usize) -> usize {
     match logical_processors {
         0..=12 => 5,
-        13..=15 => 6,
+        13..=16 => 6,
         _ => 8,
     }
 }
@@ -2278,6 +2278,12 @@ fn apply_hybrid_tier_platform(name: &str, tier: HybridTier) -> PlacementOutcome 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subrender_worker_budget_leaves_headroom_on_8c16t_hosts() {
+        assert_eq!(recommended_subrender_workers(16), 6);
+        assert_eq!(recommended_subrender_workers(24), 8);
+    }
 
     fn smt_core(lp0: u8, lp1: u8, eff: u8, l3_domain: u8, l3_size: u64) -> PhysicalCore {
         PhysicalCore {
