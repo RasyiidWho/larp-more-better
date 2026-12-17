@@ -175,6 +175,18 @@ pub fn pinned(path: &Path, expected: &str) -> Result<fs::File> {
     ensure!(format!("{:x}", h.finalize()) == expected, "image changed");
     Ok(f)
 }
+#[cfg(feature = "local-unverified-runtime")]
+pub fn open_unverified(path: &Path) -> Result<fs::File> {
+    clean(path)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1);
+    }
+    Ok(options.open(path)?)
+}
 #[cfg(all(test, unix))]
 #[test]
 fn links() {

@@ -454,17 +454,17 @@ pub(crate) fn verify_for_launch(root: &Path) -> Result<Release> {
         ],
     )?;
     let hash = l.index.files[&format!("bin/{leaf}")].clone();
-    let image = Some(pinned(&exe, &hash).with_context(|| format!("Cannot verify bin/{leaf}"))?);
-    ensure!(
-        legacy::identify(version, leaf, &hash).is_some(),
-        "unrecognized executable"
-    );
+    let (hash, image) = legacy_binary(root, version, leaf, &hash)?;
     let mut profile_image = None;
     for (path, expected) in &l.index.files {
         if root.join(path) == exe
             || path.starts_with("bin/streamline/")
             || path.ends_with("-znver5.exe")
         {
+            continue;
+        }
+        #[cfg(feature = "local-unverified-runtime")]
+        if matches!(path.as_str(), "bin/larp.exe" | "bin/larp-znver5.exe") {
             continue;
         }
         if path == "bin/larp.exe" {
@@ -487,6 +487,30 @@ pub(crate) fn verify_for_launch(root: &Path) -> Result<Release> {
         console: "series-x".into(),
         legacy: true,
     })
+}
+
+fn legacy_binary(
+    root: &Path,
+    version: &str,
+    leaf: &str,
+    expected: &str,
+) -> Result<(String, Option<fs::File>)> {
+    ensure!(legacy::canonical(version) == legacy::V06, legacy::REQUIREMENT);
+    ensure!(matches!(leaf, "larp.exe" | "larp-znver5.exe"), "unknown executable");
+    let exe = inside(root, Path::new("bin").join(leaf).as_path())?;
+    #[cfg(feature = "local-unverified-runtime")]
+    {
+        let _ = expected;
+        Ok(("unverified".into(), Some(open_unverified(&exe)?)))
+    }
+    #[cfg(not(feature = "local-unverified-runtime"))]
+    {
+        ensure!(legacy::identify(version, leaf, expected).is_some(), "unrecognized executable");
+        Ok((
+            expected.to_owned(),
+            Some(pinned(&exe, expected).with_context(|| format!("Cannot verify bin/{leaf}"))?),
+        ))
+    }
 }
 pub fn verify_signed(root: &Path, pin: &[u8; 32]) -> Result<Release> {
     let m = Manifest::signed(
@@ -555,6 +579,21 @@ pub fn verify_signed(root: &Path, pin: &[u8; 32]) -> Result<Release> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_binary_requires_the_known_hash_by_default() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        fs::create_dir(d.path().join("bin"))?;
+        fs::write(d.path().join("bin/larp.exe"), b"custom build")?;
+        #[cfg(not(feature = "local-unverified-runtime"))]
+        assert!(legacy_binary(d.path(), "v0.6.3", "larp.exe", legacy::V06_V3).is_err());
+        #[cfg(feature = "local-unverified-runtime")]
+        {
+            let (hash, image) = legacy_binary(d.path(), "v0.6.3", "larp.exe", legacy::V06_V3)?;
+            assert_eq!(hash, "unverified");
+            assert!(image.is_some());
+        }
+        Ok(())
+    }
     #[test]
     fn title_manifest_beats_existing_data_and_accepts_exe_hints() -> Result<()> {
         let d = tempfile::tempdir()?;

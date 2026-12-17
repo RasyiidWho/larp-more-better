@@ -157,6 +157,9 @@ fn run() -> Result<()> {
         [] => self_test(),
         ["--inventory"] => {
             match discover::discover(root) {
+                discover::Inventory::Verified(r) if r.hash == "unverified" => {
+                    println!("Unverified local runtime {}", r.version)
+                }
                 discover::Inventory::Verified(r) => println!("Verified {}", r.version),
                 discover::Inventory::ReadOnly(reason) => println!("Read only: {reason}"),
             };

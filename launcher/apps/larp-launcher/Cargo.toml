@@ -3,6 +3,9 @@ name="larp-launcher"
 edition="2024"
 version="0.1.0"
 
+[features]
+local-unverified-runtime = ["larp-settings/local-unverified-fixture"]
+
 [dependencies]
 larp-ui={workspace=true,features=["soft"]}
 larp-ui-d3d12.workspace=true

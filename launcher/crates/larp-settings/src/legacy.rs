@@ -116,14 +116,19 @@ pub fn load_for(release: &str) -> Result<Legacy> {
             include_bytes!(concat!("../../../compat/v0.6/", $name)).as_slice()
         };
     }
-    let signed = embedded!("index.sha256");
-    ed25519_dalek::VerifyingKey::from_bytes(embedded!("fixture.pub").try_into()?)?.verify_strict(
-        signed,
-        &ed25519_dalek::Signature::from_bytes(embedded!("index.sig").try_into()?),
-    )?;
+    #[cfg(not(feature = "local-unverified-fixture"))]
+    {
+        let signed = embedded!("index.sha256");
+        ed25519_dalek::VerifyingKey::from_bytes(embedded!("fixture.pub").try_into()?)?
+            .verify_strict(
+                signed,
+                &ed25519_dalek::Signature::from_bytes(embedded!("index.sig").try_into()?),
+            )?;
+    }
     macro_rules! read {
         ($name:literal) => {{
             let b = embedded!($name);
+            #[cfg(not(feature = "local-unverified-fixture"))]
             ensure!(
                 std::str::from_utf8(signed)?
                     .lines()

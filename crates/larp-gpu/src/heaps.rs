@@ -127,8 +127,9 @@ fn card_heap_size(kind: Kind, dedicated: u64) -> u64 {
     }
     match kind {
         Kind::Card if dedicated < TINY_CARD => 32 << 20,
-        Kind::Card => 64 << 20,
-        Kind::CardTiles => 16 << 20,
+        Kind::Card => 32 << 20,
+        Kind::CardTiles if dedicated < TINY_CARD => 16 << 20,
+        Kind::CardTiles => 8 << 20,
         Kind::CardSlabs | Kind::CardRtTiles if dedicated < TINY_CARD => 2 << 20,
         Kind::CardSlabs | Kind::CardRtTiles => 8 << 20,
         _ => unreachable!("PC heaps handled above"),
@@ -636,7 +637,7 @@ fn pc_under_pressure() -> bool {
 
 fn pc_pressure_for(physical: Option<(u64, u64)>, non_local: Option<(u64, u64)>) -> bool {
     non_local.is_some_and(|(budget, used)| budget != 0 && u128::from(used) * 4 > u128::from(budget) * 3)
-        || physical.is_some_and(|(total, available)| available < (total / 16).max(512 << 20))
+        || physical.is_some_and(|(total, available)| available < (total / 16).max(2 << 30))
 }
 
 pub(crate) fn card_census() -> [(Kind, u64, u64, usize); CARD_KINDS.len()] {
@@ -926,7 +927,7 @@ mod tests {
                     assert_eq!(heap_size(kind, vram), bytes);
                 }
             }
-            assert_eq!(heap_size(Kind::Card, 8 << 30), 64 << 20);
+            assert_eq!(heap_size(Kind::Card, 8 << 30), 32 << 20);
             assert_eq!(heap_size(Kind::Card, 24 << 30), 128 << 20);
             return;
         }
@@ -1011,6 +1012,14 @@ mod tests {
         }
         assert!(pc_pressure_for(Some((4 << 30, (512 << 20) - 1)), Some((0, 1))));
         assert!(!pc_pressure_for(None, Some((0, 1))));
+    }
+
+    #[test]
+    fn pc_pressure_uses_a_two_gib_floor_on_16_gib_hosts() {
+        let total = 16_u64 << 30;
+        let threshold = 2_u64 << 30;
+        assert!(pc_pressure_for(Some((total, threshold - 1)), None));
+        assert!(!pc_pressure_for(Some((total, threshold)), None));
     }
 
     #[test]
@@ -1176,8 +1185,8 @@ mod lifetime_heap_tests {
         let tiny = 6 << 30;
         let small = 8 << 30;
         for (kind, tiny_mib, small_mib) in [
-            (Kind::Card, 32, 64), (Kind::CardSlabs, 2, 8),
-            (Kind::CardTiles, 16, 16), (Kind::CardRtTiles, 2, 8),
+            (Kind::Card, 32, 32), (Kind::CardSlabs, 2, 8),
+            (Kind::CardTiles, 16, 8), (Kind::CardRtTiles, 2, 8),
         ] {
             assert_eq!(kind.resolved(tiny), kind);
             assert_eq!(card_heap_size(kind, tiny), tiny_mib << 20);

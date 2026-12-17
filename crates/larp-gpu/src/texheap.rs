@@ -60,6 +60,7 @@ unsafe extern "C" {
         saved: *mut u64,
     ) -> HRESULT;
     fn larp_d3d12ma_bytes(heaps: *mut c_void, all: *mut u64, taken: *mut u64);
+    fn larp_d3d12ma_compactable_bytes(heaps: *mut c_void, pooled: *mut u64, taken: *mut u64);
     fn larp_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64, spare: *mut u64);
     fn larp_d3d12ma_empty_bytes(heaps: *mut c_void) -> u64;
     fn larp_d3d12ma_oldest_empty_ms(heaps: *mut c_void) -> u64;
@@ -316,6 +317,16 @@ pub(crate) fn bytes() -> Option<[u64; 2]> {
     // SAFETY: the allocator is live for the run; the out pointers are ours.
     unsafe { larp_d3d12ma_bytes(allocator.0, &mut heaps, &mut taken) };
     Some([heaps, taken])
+}
+
+/// Bytes pooled and taken in pools that can be compacted (non-target and 4 KiB
+/// textures); target textures are not relocatable.
+pub(crate) fn compactable_bytes() -> Option<[u64; 2]> {
+    let allocator = ALLOCATOR.get()?.as_ref()?;
+    let (mut pooled, mut taken) = (0u64, 0u64);
+    // SAFETY: the allocator is live for the run; the out pointers are ours.
+    unsafe { larp_d3d12ma_compactable_bytes(allocator.0, &mut pooled, &mut taken) };
+    Some([pooled, taken])
 }
 
 /// The pools' heaps, their count and bytes, the bytes of all the

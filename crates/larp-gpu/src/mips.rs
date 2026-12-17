@@ -2412,9 +2412,29 @@ const SPARSE_MILLI: u64 = 500;
 const COMPACT_EVERY: u64 = 6;
 const COMPACT_MOST_REFUSED: u32 = 4;
 const COMPACT_HEAP_COOLDOWN: u64 = 120;
+const COMPACT_BACKOFF_MAX: u64 = 30;
 
 static COMPACT_LOOKS: AtomicU64 = AtomicU64::new(0);
 static COMPACTED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static COMPACT_BACKOFF_STREAK: AtomicU64 = AtomicU64::new(0);
+static COMPACT_NEXT_FRAME: AtomicU64 = AtomicU64::new(0);
+
+fn compaction_backoff(failures: u64) -> u64 {
+    COMPACT_BACKOFF_MAX.min(4_u64.saturating_mul(1_u64 << failures.saturating_sub(1).min(3)))
+}
+
+fn record_compaction_result(moved: bool) {
+    if moved {
+        COMPACT_BACKOFF_STREAK.store(0, Relaxed);
+        COMPACT_NEXT_FRAME.store(0, Relaxed);
+    } else {
+        let failures = COMPACT_BACKOFF_STREAK.fetch_add(1, Relaxed).saturating_add(1);
+        COMPACT_NEXT_FRAME.store(
+            crate::frame::current().saturating_add(compaction_backoff(failures)),
+            Relaxed,
+        );
+    }
+}
 
 fn single_plane_subresources(desc: &D3D12_RESOURCE_DESC) -> Option<u32> {
     use windows::Win32::Graphics::Dxgi::Common::*;
@@ -2478,11 +2498,15 @@ impl CompactLook {
 
 fn compact_look() {
     static COOLDOWN: std::sync::LazyLock<Mutex<HashMap<u64, u64>>> = std::sync::LazyLock::new(Default::default);
+    if crate::frame::current() < COMPACT_NEXT_FRAME.load(Relaxed) {
+        return;
+    }
     let Some(host) = crate::host::host_if_initialized() else { return };
     let Some(sparse) = sparse_heaps() else { return };
     let (order, dropped) = with_mips(|m| compact(m, &sparse));
     drop(dropped);
     if order.is_empty() {
+        record_compaction_result(false);
         return;
     }
     let now = crate::host::started();
@@ -2514,6 +2538,7 @@ fn compact_look() {
         crate::texheap::compaction_cool_down();
     }
     if placed.is_empty() {
+        record_compaction_result(false);
         return;
     }
     let (moved, bytes, owners) = with_mips(|m| {
@@ -2532,6 +2557,7 @@ fn compact_look() {
     drop(owners);
     COMPACTED[0].fetch_add(moved, Relaxed);
     COMPACTED[1].fetch_add(bytes, Relaxed);
+    record_compaction_result(moved > 0);
 }
 
 fn relocate_shown(m: &mut Mips, g: &Group, new: &Arc<Hosted>, count: u32) {
@@ -2587,10 +2613,9 @@ fn sparse_heaps() -> Option<Vec<u64>> {
     if !crate::texheap::compacting() {
         return None;
     }
-    let (Some([_, pooled, all, _]), Some([_, taken_all])) = (crate::texheap::blocks(), crate::texheap::bytes()) else {
+    let Some([pooled, taken]) = crate::texheap::compactable_bytes() else {
         return None;
     };
-    let taken = taken_all.saturating_sub(all.saturating_sub(pooled));
     let over_target = crate::cardmem::figures().is_some_and(|f| f.used > f.target());
     if !crate::texheap::compaction_hysteresis(pooled, taken, crate::texheap::block(), over_target) {
         return None;
@@ -2761,6 +2786,15 @@ mod compaction_tests {
         assert!(CompactLook { moved: COMPACT_MOST_TEXTURES, ..Default::default() }.done());
         assert!(CompactLook { bytes: COMPACT_MOST_BYTES, ..Default::default() }.done());
         assert!(!CompactLook { moved: COMPACT_MOST_TEXTURES - 1, bytes: COMPACT_MOST_BYTES - 1, refused: COMPACT_MOST_REFUSED - 1 }.done());
+    }
+
+    #[test]
+    fn repeated_unproductive_compaction_uses_a_bounded_frame_backoff() {
+        assert_eq!(compaction_backoff(1), 4);
+        assert_eq!(compaction_backoff(2), 8);
+        assert_eq!(compaction_backoff(3), 16);
+        assert_eq!(compaction_backoff(4), COMPACT_BACKOFF_MAX);
+        assert_eq!(compaction_backoff(5), COMPACT_BACKOFF_MAX);
     }
 
     fn stored(store: &mut Store, name: Name, heap: u64, users: u32, bytes: u64) -> Arc<Hosted> {

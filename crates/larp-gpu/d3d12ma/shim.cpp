@@ -354,6 +354,17 @@ extern "C" void larp_d3d12ma_bytes(Heaps* heaps, UINT64* all, UINT64* taken) {
     *taken = own.Stats.AllocationBytes;
 }
 
+extern "C" void larp_d3d12ma_compactable_bytes(Heaps* heaps, UINT64* pooled, UINT64* taken) {
+    *pooled = 0;
+    *taken = 0;
+    for (int i = 0; i <= 2; i += 2) {
+        D3D12MA::Statistics stats = {};
+        heaps->pools[i]->GetStatistics(&stats);
+        *pooled += stats.BlockBytes;
+        *taken += stats.AllocationBytes;
+    }
+}
+
 extern "C" void larp_d3d12ma_where(Heaps* heaps, ID3D12Resource* texture, UINT64* heap, UINT64* taken, UINT64* size) {
     *heap = 0;
     *taken = 0;

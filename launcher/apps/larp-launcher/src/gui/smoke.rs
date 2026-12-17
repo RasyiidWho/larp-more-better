@@ -804,6 +804,7 @@ fn heatwave_advanced_only() -> Result<()> {
 }
 
 #[test]
+#[cfg(not(feature = "local-unverified-runtime"))]
 fn modern_mismatched_hash_read_only() -> Result<()> {
     for tag in ["v0.6", "v0.6.0"] {
         let d = tempfile::tempdir()?;
@@ -818,6 +819,24 @@ fn modern_mismatched_hash_read_only() -> Result<()> {
         assert!(app.release.is_none());
         assert!(app.banner.as_deref().unwrap().contains("Cannot verify"));
     }
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "local-unverified-runtime")]
+fn modern_mismatched_hash_is_marked_unverified() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let root = d.path();
+    drop(fixture(root, None, root.join("art"))?);
+    fs::write(root.join("bin/larp.exe"), b"custom build")?;
+    fs::write(
+        root.join("bin/version.json"),
+        serde_json::json!({"version":"v0.6.3"}).to_string(),
+    )?;
+    let app = AppState::open(root, root.join("art"), true)?;
+    assert!(app.release.as_ref().is_some_and(|r| r.hash == "unverified"));
+    assert!(app.version.contains("UNVERIFIED"));
+    assert!(app.writable());
     Ok(())
 }
 

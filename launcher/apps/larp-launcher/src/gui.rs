@@ -471,7 +471,13 @@ impl AppState {
         };
         let version = release
             .as_ref()
-            .map(|r| r.version.clone())
+            .map(|r| {
+                if r.hash == "unverified" {
+                    format!("{} · UNVERIFIED", r.version)
+                } else {
+                    r.version.clone()
+                }
+            })
             .unwrap_or_default();
         let l = legacy::load()?;
         let libraries = if smoke {

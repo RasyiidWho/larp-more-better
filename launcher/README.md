@@ -26,6 +26,14 @@ cargo run --locked --release --example contracts
 cargo xwin build --locked --release --target x86_64-pc-windows-msvc -p larp-launcher
 ```
 
+For a private local runtime build whose `bin/larp.exe` or `bin/larp-znver5.exe`
+does not match the published legacy hash, build with
+`--features local-unverified-runtime`. This skips verification only for those
+two runtime executables and the embedded legacy fixture signature/index hashes.
+Supporting runtime files remain checked. Signed production manifests remain
+verified when a release key is configured. Do not distribute this local
+launcher.
+
 ### Cut the v0.6 bundle on the build host
 
 The signed v0.6 fixture binds the two executable names to the V06_V3 and V06_ZEN constants in legacy.rs. The official cut replaces both pins with the final T0 pair. The launcher delegates automatic shader tuning to the engine. Graphics → Advanced → MFG Unlocker defaults to Auto. An explicit mfg_unlocker value of 0 or 1 in the title’s menu_style.ini takes priority over Auto. With no menu choice, Auto requests the unlocker for RTX 40 at 3×–6× even if the DLL is missing. This does not install a DLL. RTX 50 uses native multi frame generation. It checks bin/mfg, mfg, then the larp mfg and mfg-unlocker folders under LocalAppData. Each folder prefers winmm.dll over MFGUnlocker.dll. The final candidate is bin/winmm.dll. LARP_MFG_UNLOCKER_DLL selects one path. Restart the game to apply. Explicit frame generators stay selected unless overridden. On RTX 20 and 30, automatic selection at 3×–6× falls back to MVFG without an unlock request or legacy bypass. If Windows Developer Mode is off while frame generation is enabled, Help & Tools links to Windows Settings. Shader prewarm on the same page offers Full (default) and Essential. The private launcher_prewarm_tier option overrides the shell only after an explicit edit. An env.ini override wins last. The Frontier script warns about the private key and skips it.
